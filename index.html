@@ -81,6 +81,10 @@ button[aria-pressed="true"]{background:var(--brand);color:var(--brandInk);border
 svg{display:block}
 .legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px;font-size:12px;color:var(--ink2)}
 .legend span{display:inline-flex;align-items:center;gap:6px}
+.legend span.pick{cursor:pointer;border-radius:4px;padding:1px 4px;margin:-1px -4px}
+.legend span.pick:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.legend span.pick[aria-pressed="true"]{color:var(--ink);font-weight:600}
+.legend span.pick.dim{opacity:.45}
 .sw{width:11px;height:11px;border-radius:3px;flex:0 0 auto}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:right;padding:7px 9px;border-bottom:1px solid var(--grid);white-space:nowrap}
@@ -218,7 +222,7 @@ const TYPE_LABEL = {Institution:"Adult School", College:"College", Consortium:"C
 const TYPE_PLURAL = {Institution:"Adult Schools", College:"Colleges"};
 
 const F = D.facts, N = F.p.length;
-const state = {plan:0, cons:null, loc:"ALL", set:"ALL", met:null, view:"chart", shown:false};
+const state = {plan:0, cons:null, loc:"ALL", set:"ALL", met:null, view:"chart", shown:false, hl:null};
 
 const fmt = n => n==null||!isFinite(n) ? "—" : Math.round(n).toLocaleString();
 const pct = n => n==null||!isFinite(n) ? "—" : (n*100).toFixed(0)+"%";
@@ -660,7 +664,7 @@ function renderChart(){
     const why=tt.why!=null?tt.why:(pg?pg.why:null);
 
     // 4px rounded data-end anchored to the baseline; 2px surface gap between segments.
-    const drawBar=(y0,y1,fill,label,detail)=>{
+    const drawBar=(y0,y1,fill,label,detail,key)=>{
       const h=Math.max(0,y0-y1); if(h<=0) return;
       const r=Math.min(4,h/2);
       const p=add("path",{d:`M${cx(i)-bw/2},${y0} L${cx(i)-bw/2},${y1+r}
@@ -668,6 +672,7 @@ function renderChart(){
         Q${cx(i)+bw/2},${y1} ${cx(i)+bw/2},${y1+r} L${cx(i)+bw/2},${y0} Z`,
         fill:fill, "fill-opacity":sm?0.5:1, stroke:cssv("--surface"),"stroke-width":2});
       p.style.cursor="crosshair";
+      if(key!=null) p.dataset.k=key;
       p.addEventListener("mousemove",e=>showTip(e,detail));
       p.addEventListener("mouseleave",hideTip);
       p.setAttribute("tabindex","0");
@@ -692,11 +697,11 @@ function renderChart(){
            <div class="r"><span>share of total</span><span>${pct(v/(tt.a||1))}</span></div>
            <div class="r"><span>consortium total</span><span>${fmt(tt.a)}</span></div>
            <div class="r"><span>${tName.toLowerCase()}</span><span>${T==null?tNone:fmt(T)}</span></div>
-           ${T?`<div class="r"><span>% of target</span><span>${pct(tt.a/T)}</span></div>`:""}`);
+           ${T?`<div class="r"><span>% of target</span><span>${pct(tt.a/T)}</span></div>`:""}`, String(li));
       });
       const oth=other.reduce((s,li)=>s+((sm?cell(li,yi).n:cell(li,yi).a)||0),0);
       if(oth>0){ drawBar(Y(acc),Y(acc+oth),cssv("--muted"),
-        "Other", `<b>Other (${other.length} agencies)</b><div class="r"><span>${D.years[yi]} actual</span><span>${fmt(oth)}</span></div>`); }
+        "Other", `<b>Other (${other.length} agencies)</b><div class="r"><span>${D.years[yi]} actual</span><span>${fmt(oth)}</span></div>`, "other"); }
     } else if(tt.a!=null){
       drawBar(Y(0),Y(tt.a),cssv("--s1"),"Actual",
         `<b>${D.years[yi]}</b><div class="r"><span>${sm?"Shown in plan form":"Actual"}</span><span>${fmt(tt.a)}</span></div>${sm?`<div class="r"><span>DataVista today</span><span>${tt.today==null?"\u2014":fmt(tt.today)}</span></div>`:""}
@@ -748,11 +753,27 @@ function renderChart(){
 
   // Legend: always present for >=2 series; identity never colour-alone.
   const lg=document.getElementById("legend"); lg.innerHTML="";
-  const item=(c,t)=>{const s=document.createElement("span");
-    s.innerHTML=`<i class="sw" style="background:${c}"></i>${t}`;lg.appendChild(s)};
-  if(stacked){ stackLocs.forEach((li,si)=>item(cssv(SERIES[si%8]),D.locales.name[li]));
-    if(other.length) item(cssv("--muted"),`Other (${other.length})`); }
+  /* In a stacked chart a legend entry is a toggle: clicking it dims every other
+     agency's segments, clicking it again clears. Nothing is recalculated. The
+     choice lasts while that agency is still in the stack. */
+  const keys = stacked ? [...stackLocs.map(String), ...(other.length?["other"]:[])] : [];
+  if(!keys.includes(state.hl)) state.hl=null;
+  const paint=()=>{
+    svg.querySelectorAll("path[data-k]").forEach(p=>p.setAttribute("opacity", state.hl==null||p.dataset.k===state.hl ? 1 : 0.22));
+    lg.querySelectorAll("span.pick").forEach(e=>{ const on=e.dataset.k===state.hl;
+      e.setAttribute("aria-pressed", on?"true":"false"); e.classList.toggle("dim", state.hl!=null&&!on); });
+  };
+  const item=(c,t,key)=>{const s=document.createElement("span");
+    s.innerHTML=`<i class="sw" style="background:${c}"></i>${t}`;lg.appendChild(s);
+    if(key!=null){ s.className="pick"; s.dataset.k=key; s.setAttribute("role","button"); s.tabIndex=0;
+      s.title="Click to highlight this agency in the chart; click again to clear";
+      const flip=()=>{ state.hl = state.hl===key ? null : key; paint(); };
+      s.onclick=flip;
+      s.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); flip(); } }; }};
+  if(stacked){ stackLocs.forEach((li,si)=>item(cssv(SERIES[si%8]),D.locales.name[li],String(li)));
+    if(other.length) item(cssv("--muted"),`Other (${other.length})`,"other"); }
   else item(cssv("--s1"),"Actual");
+  paint();
   const s=document.createElement("span");
   s.innerHTML=`<svg width="22" height="9"><line x1="0" y1="4.5" x2="22" y2="4.5"
      stroke="${cssv("--target")}" stroke-width="2" stroke-dasharray="5 3"/></svg>Target`;
