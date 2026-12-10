@@ -172,19 +172,19 @@ td .lvl{margin-left:6px;vertical-align:.08em}
   </div>
 
   <div class="card">
-    <h2>All metrics</h2>
-    <p class="note" id="mtNote"></p>
-    <div class="scroll"><table id="metricTable"></table></div>
-  </div>
-
-  <div class="card">
-    <h2>Individual agency contributions</h2>
+    <h2>Targets and Actuals by Agency</h2>
     <p class="note" id="agNote"></p>
     <div class="scroll"><table id="agencyTable"></table></div>
   </div>
 
   <div class="card">
-    <h2>Statewide summary statistics</h2>
+    <h2>All Metrics</h2>
+    <p class="note" id="mtNote"></p>
+    <div class="scroll"><table id="metricTable"></table></div>
+  </div>
+
+  <div class="card">
+    <h2>Statewide Summary Statistics</h2>
     <p class="note"><span id="sumMetric"></span> — attainment across the state for the selected plan cycle, with every target scored as entered. A target counts as met when the actual reaches or exceeds it. A count DataVista does not display, presumed under ten, counts as not met against a target of ten or more (marked *); other targets with no actual are excluded from the rate. Each membership counts once, so an agency that belongs to two consortia appears twice.</p>
     <div id="summaryHost"></div>
   </div>
@@ -418,6 +418,28 @@ function aggregate(locs, mi, yi, plan=state.plan){
 }
 function totals(yi){ return aggregate(seriesLocales(), state.met, yi); }
 
+/* A year before the selected cycle's first target year has no target of its
+   own. Where the previous cycle set one for the same metric and agencies, that
+   target is shown beside the year (chart rule, tooltip, table view), as it was
+   entered; otherwise the year reads "N/A". It is display only: tiles, status
+   and the statewide summary score the selected cycle's targets and nothing else. */
+const NA = '<span class="ns" title="No target applies to this year">N/A</span>';
+const priorPlanName = () => state.plan>0 ? D.plans[state.plan-1] : null;
+function priorAgg(yi){
+  if(state.plan===0 || !isBaseYear(yi)) return null;
+  return aggregate(seriesLocales(), state.met, yi, state.plan-1);
+}
+function priorTarget(yi){
+  const g=priorAgg(yi);
+  return g && !g.multiPct && g.t>0 ? g.t : null;
+}
+/* The chart and its table view also show a year that carries nothing but a
+   previous-cycle target (a metric DataVista has not yet released for it). */
+function chartYears(){
+  const act=new Set(activeYears());
+  return D.years.map((_,yi)=>yi).filter(yi=>act.has(yi)||priorTarget(yi)!=null);
+}
+
 /* ---------- controls ---------- */
 function opt(v,l,sel){const o=document.createElement("option");o.value=v;o.textContent=l;if(sel)o.selected=true;return o}
 
@@ -476,6 +498,14 @@ function buildLoc(){
   s.onchange=()=>{state.loc=s.value; buildMetric(); render();};
 }
 
+/* Years DataVista has not yet released for a metric (the transition and
+   employment metrics lag a year). The metric stays selectable; its menu entry
+   names the missing year. */
+const notReleased = D.metrics.name.map(()=>new Set());
+for (let i=0;i<N;i++) if (FS[i]===S_NOTREL) notReleased[F.m[i]].add(F.y[i]);
+const lagNote = mi => { const ys=[...notReleased[mi]].sort((a,b)=>a-b).map(yi=>D.years[yi]);
+  return ys.length ? `${ys.join(", ")} not yet released` : ""; };
+
 /* Metric set and metric. Grouped by set; anything the current scope did not
    select is greyed with the reason, and a set with nothing selected is greyed
    in the set menu too. */
@@ -524,6 +554,7 @@ function buildMetric(){
       const levelIsReason = why==="consortium-level only";
       if (!uniform && isConsortiumMetric(mi) && !levelIsReason) label += " · consortium-level";
       if (why && !(uniform && levelIsReason)) label += ` — ${why}`;
+      if (sel && lagNote(mi)) label += ` — ${lagNote(mi)}`;
       const o=opt(mi, label, mi===state.met);
       // The current metric stays selectable even when greyed, so a scope that
       // selected nothing (e.g. Feather River, 2022-25) still renders a page.
@@ -549,9 +580,10 @@ function hideTip(){tip.style.opacity=0}
 addEventListener("scroll",hideTip,true);
 
 /* ---------- chart ---------- */
+const PRIOR_DASH="2 3";
 function renderChart(){
   const host=document.getElementById("chartHost"); host.innerHTML="";
-  const years=activeYears();
+  const years=chartYears();
   const locs=seriesLocales();
   const stacked = state.loc==="ALL" && locs.length>1 && !isConsortiumMetric(state.met);
 
@@ -577,7 +609,7 @@ function renderChart(){
   const W=Math.max(430, years.length*104+120+RGUTTER), H=362;
   const M={t:52,r:RGUTTER,b:46,l:64}, iw=W-M.l-M.r, ih=H-M.t-M.b;
   let max=0;
-  years.forEach(yi=>{const tt=totals(yi); max=Math.max(max, tt.a||0, tt.t||0, isBaseYear(yi)?(tt.pn||0):0)});
+  years.forEach(yi=>{const tt=totals(yi); max=Math.max(max, tt.a||0, tt.t||0, priorTarget(yi)||0, isBaseYear(yi)?(tt.pn||0):0)});
   if(max<=0) max=1;
   // Snap the tick step to 1 / 2 / 2.5 / 5 x 10^k. Rounding the whole range up to
   // the next power of ten instead leaves the bars using a third of the plot.
@@ -619,6 +651,13 @@ function renderChart(){
     // in a pre-plan year with the toggle on, the column is the plan-form value.
     const tt0=totals(yi), sm=state.shown&&isBaseYear(yi);
     const tt=sm?{...tt0,a:tt0.pn,today:tt0.a}:tt0;
+    // T is the target this column is read against: its own in a target year,
+    // the previous cycle's (if one was set) in a year before the plan.
+    const base=isBaseYear(yi), pg=priorAgg(yi), pT=priorTarget(yi);
+    const T=base?pT:tt.t;
+    const tName=pT!=null?`${priorPlanName()} plan target`:"Target";
+    const tNone=base?"N/A":"Not Selected";
+    const why=tt.why!=null?tt.why:(pg?pg.why:null);
 
     // 4px rounded data-end anchored to the baseline; 2px surface gap between segments.
     const drawBar=(y0,y1,fill,label,detail)=>{
@@ -637,7 +676,10 @@ function renderChart(){
       p.addEventListener("blur",hideTip);
     };
 
-    if(tt.a==null && tt.t!=null){
+    if(tt.a==null && tt.t==null && pT!=null){
+      add("text",{x:cx(i),y:Y(0)-8,"text-anchor":"middle",fill:cssv("--muted"),
+        "font-size":11,"font-style":"italic"}).textContent = (tt.nSup||pg.nSup) ? "under 10 (suppressed)" : (why===S_NOTREL ? "not yet released" : "no actual");
+    } else if(tt.a==null && tt.t!=null){
       add("text",{x:cx(i),y:Y(0)-8,"text-anchor":"middle",fill:cssv("--muted"),
         "font-size":11,"font-style":"italic"}).textContent = tt.nSup ? "under 10 (suppressed)" : (tt.why===S_NOTREL ? "not yet released" : "no actual");
     } else if(stacked){
@@ -649,8 +691,8 @@ function renderChart(){
           `<b>${D.locales.name[li]}</b><div class="r"><span>${D.years[yi]} ${sm?"shown in plan form":"actual"}</span><span>${fmt(v)}</span></div>${sm?`<div class="r"><span>DataVista today</span><span>${cell(li,yi).a==null?"\u2014":fmt(cell(li,yi).a)}</span></div>`:""}
            <div class="r"><span>share of total</span><span>${pct(v/(tt.a||1))}</span></div>
            <div class="r"><span>consortium total</span><span>${fmt(tt.a)}</span></div>
-           <div class="r"><span>target</span><span>${tt.t==null?"Not Selected":fmt(tt.t)}</span></div>
-           ${tt.t!=null?`<div class="r"><span>% of target</span><span>${pct(tt.a/tt.t)}</span></div>`:""}`);
+           <div class="r"><span>${tName.toLowerCase()}</span><span>${T==null?tNone:fmt(T)}</span></div>
+           ${T?`<div class="r"><span>% of target</span><span>${pct(tt.a/T)}</span></div>`:""}`);
       });
       const oth=other.reduce((s,li)=>s+((sm?cell(li,yi).n:cell(li,yi).a)||0),0);
       if(oth>0){ drawBar(Y(acc),Y(acc+oth),cssv("--muted"),
@@ -658,16 +700,17 @@ function renderChart(){
     } else if(tt.a!=null){
       drawBar(Y(0),Y(tt.a),cssv("--s1"),"Actual",
         `<b>${D.years[yi]}</b><div class="r"><span>${sm?"Shown in plan form":"Actual"}</span><span>${fmt(tt.a)}</span></div>${sm?`<div class="r"><span>DataVista today</span><span>${tt.today==null?"\u2014":fmt(tt.today)}</span></div>`:""}
-         ${tt.t!=null?`<div class="r"><span>Target</span><span>${fmt(tt.t)}</span></div>
-         <div class="r"><span>% of target</span><span>${pct(tt.a/tt.t)}</span></div>`:'<div class="r"><span>Target</span><span>Not Selected</span></div>'}`);
+         ${T!=null?`<div class="r"><span>${tName}</span><span>${fmt(T)}</span></div>
+         ${T>0?`<div class="r"><span>% of target</span><span>${pct(tt.a/T)}</span></div>`:""}`:`<div class="r"><span>Target</span><span>${tNone}</span></div>`}`);
     }
 
     // Target reference line — a rule, not a series, so it never takes a slot colour.
     // Labelled on the LATEST year only: a number over every column is noise, and
     // the rest are one hover away.
-    if(tt.t!=null){
-      add("line",{x1:cx(i)-bw/2-6,x2:cx(i)+bw/2+6,y1:Y(tt.t),y2:Y(tt.t),
-        stroke:cssv("--target"),"stroke-width":2,"stroke-dasharray":"5 3"});
+    // A previous-cycle target is the same rule, dotted.
+    if(T!=null){
+      add("line",{x1:cx(i)-bw/2-6,x2:cx(i)+bw/2+6,y1:Y(T),y2:Y(T),
+        stroke:cssv("--target"),"stroke-width":2,"stroke-dasharray":pT!=null?PRIOR_DASH:"5 3"});
       if(yi===lastTargetYear){
         add("text",{x:cx(i)+bw/2+10,y:Y(tt.t)-5,fill:cssv("--ink2"),"font-size":11,
           "font-weight":600,style:"font-variant-numeric:tabular-nums"})
@@ -689,7 +732,7 @@ function renderChart(){
       }
       // When the target rule sits just above the bar top the two collide;
       // lift the total clear of the rule rather than printing it on the dashes.
-      if(tt.t!=null && Y(tt.t)<Y(tt.a) && Y(tt.a)-Y(tt.t)<15) ty=Y(tt.t)-7;
+      if(T!=null && Y(T)<Y(tt.a) && Y(tt.a)-Y(T)<15) ty=Y(T)-7;
       add("text",{x:cx(i),y:Math.max(ty,11),"text-anchor":"middle",fill:cssv("--ink"),
         "font-size":11.5,"font-weight":600,style:"font-variant-numeric:tabular-nums",...(totalIn?{stroke:cssv("--surface"),"stroke-width":3,"paint-order":"stroke","stroke-linejoin":"round"}:{})})
         .textContent=fmt(tt.a);
@@ -714,6 +757,12 @@ function renderChart(){
   s.innerHTML=`<svg width="22" height="9"><line x1="0" y1="4.5" x2="22" y2="4.5"
      stroke="${cssv("--target")}" stroke-width="2" stroke-dasharray="5 3"/></svg>Target`;
   lg.appendChild(s);
+  if(years.some(yi=>priorTarget(yi)!=null)){
+    const sp=document.createElement("span");
+    sp.innerHTML=`<svg width="22" height="9"><line x1="0" y1="4.5" x2="22" y2="4.5"
+       stroke="${cssv("--target")}" stroke-width="2" stroke-dasharray="${PRIOR_DASH}"/></svg>${priorPlanName()} plan target`;
+    lg.appendChild(sp);
+  }
   if(state.shown){
     const s2=document.createElement("span");
     s2.innerHTML=`<i class="sw" style="background:${cssv("--ink2")};opacity:.5"></i>Lighter columns: values the plan form displayed`;
@@ -729,7 +778,11 @@ function renderChart(){
 /* ---------- table view (the contrast-relief path) ---------- */
 function renderTableView(){
   const host=document.getElementById("tableHost");
-  const years=activeYears(), locs=seriesLocales();
+  const years=chartYears(), locs=seriesLocales();
+  // Target shown for a year: its own, or in a year before the plan the
+  // previous cycle's where one was set.
+  const tOf=yi=>isBaseYear(yi)?priorTarget(yi):totals(yi).t;
+  const anyPrior=years.some(yi=>priorTarget(yi)!=null);
   const stacked = state.loc==="ALL" && locs.length>1 && !isConsortiumMetric(state.met);
   let h="<table><thead><tr><th>"+(stacked?"Agency":"Measure")+"</th>"+
     years.map(yi=>`<th>${D.years[yi]}</th>`).join("")+"</tr></thead><tbody>";
@@ -745,9 +798,11 @@ function renderTableView(){
   if(state.shown) h+=`<tr><td>Shown in plan form</td>`+years.map(yi=>{const g=totals(yi);
     return `<td class="num">${!isBaseYear(yi)?"\u2014":g.pn==null?'<span class="ns">not shown</span>':fmt(g.pn)+(g.pnGap?`<span class="ns" title="The plan form showed a value for ${g.nPn} of ${g.nBase} agencies"> (${g.nPn} of ${g.nBase})</span>`:"")}</td>`}).join("")+"</tr>";
   h+=`<tr><td>Target</td>`+years.map(yi=>{const g=totals(yi);
-    return `<td class="num">${g.multiPct?'<span class="ns">not summed</span>':(g.t==null?'<span class="ns">Not Selected</span>':fmt(g.t))}</td>`}).join("")+"</tr>";
-  h+=`<tr><td>% of target</td>`+years.map(yi=>{const {t,a}=totals(yi);
+    const pg=priorAgg(yi), t=tOf(yi);
+    return `<td class="num">${(g.multiPct||(pg&&pg.multiPct&&pg.hasT))?'<span class="ns">not summed</span>':(t==null?(isBaseYear(yi)?NA:'<span class="ns">Not Selected</span>'):fmt(t))}</td>`}).join("")+"</tr>";
+  h+=`<tr><td>% of target</td>`+years.map(yi=>{const {a}=totals(yi), t=tOf(yi);
     return `<td class="num">${t&&a!=null?pct(a/t):"—"}</td>`}).join("")+"</tr></tbody></table>";
+  if(anyPrior) h+=`<p class="note" style="margin:10px 0 0">Targets for years before ${D.years[firstTY[state.plan]]} are those set in the ${priorPlanName()} plan.</p>`;
   host.innerHTML=h;
 }
 
@@ -878,17 +933,22 @@ function renderMetricTable(){
   });
 }
 
-/* ---------- agency contributions (feedback item 5) ---------- */
+/* ---------- targets and actuals by agency ----------
+   Rows are grouped by type. For a metric set by agencies the consortium row is
+   the sum of its members; for a consortium-level metric it is the only row. */
 function renderAgencyTable(){
   const years=activeYears(), mi=state.met;
-  const locs=membersFor(state.cons,mi).filter(li=>D.locales.type[li]!=="Consortium");
-  const on=adjOn(locs,mi);
+  const all=membersFor(state.cons,mi), consLevel=isConsortiumMetric(mi);
+  const locs=all.filter(li=>D.locales.type[li]!=="Consortium");
+  const on=adjOn(all,mi);
   const note=document.getElementById("agNote");
-  note.innerHTML = `${esc(D.metrics.name[mi])}${defnChip(mi)} — actual / target by year, with the difference from target in parentheses, member agencies only. The consortium row is deliberately absent: for member-level metrics the consortium never set a target, so it is not a locale.`;
+  note.innerHTML = `${esc(D.metrics.name[mi])}${defnChip(mi)} — actual / target by year, with the difference from target in parentheses. `+
+    (consLevel ? `The consortium sets the target for this metric, so it is the only row.`
+               : `Rows are grouped by type. Member agencies set the targets for this metric, and the consortium row is their sum.`);
   const b=note.querySelector(".lvl.defn:not(.changed)");
-  if(b){ diffCount(locs,mi)>0 ? wirePill(b, mi, on) : inertPill(b); }
-  if(!locs.length){ document.getElementById("agencyTable").innerHTML =
-    `<tbody><tr><td class="ns">This is a consortium-level metric — no per-agency breakdown exists.</td></tr></tbody>`; return; }
+  if(b){ diffCount(all,mi)>0 ? wirePill(b, mi, on) : inertPill(b); }
+  if(!all.length){ document.getElementById("agencyTable").innerHTML =
+    `<tbody><tr><td class="ns">No target or actual for this selection.</td></tr></tbody>`; return; }
   const diffHtml=(a,t)=>{ const d=Math.round(a)-Math.round(t);
     return ` <span class="${d<0?"neg":"pos"}">(${d<0?"−":d>0?"+":""}${fmt(Math.abs(d))})</span>`; };
   const todayHtml=v=>` <span class="ns" title="DataVista today">(${v==null?"—":fmt(v)} today)</span>`;
@@ -905,7 +965,7 @@ function renderAgencyTable(){
     return `${aTxt} / ${fmt(c.t)}` + (a!=null ? diffHtml(a,c.t) : "");
   };
   const totHtml=yi=>{
-    const g0=totals(yi), g=on?aggregateAdj(seriesLocales(),mi,yi,g0):g0;
+    const g0=aggregate(locs,mi,yi), g=on?aggregateAdj(locs,mi,yi,g0):g0;
     if(g.multiPct) return showAgg(g);
     if(isBaseYear(yi) || !(g.t>0)){
       if(on && isBaseYear(yi) && g0.pn!=null && (g0.a==null||differs(g0.pn,g0.a))) return fmt(g0.pn)+todayHtml(g0.a);
@@ -913,12 +973,18 @@ function renderAgencyTable(){
     }
     return `${showAgg(g)} / ${fmt(g.t)}` + (g.a!=null && !g.nSup ? diffHtml(g.a,g.t) : "");
   };
-  const rows=[...locs].sort((a,b)=>D.locales.name[a].localeCompare(D.locales.name[b]));
+  const byName=(a,b)=>D.locales.name[a].localeCompare(D.locales.name[b]);
+  const grp=lab=>`<tr class="grp"><td colspan="${years.length+1}">${lab}</td></tr>`;
+  const row=li=>`<tr><td>${esc(D.locales.name[li])}</td>`+
+    years.map(yi=>`<td class="num">${cellHtml(li,yi)}</td>`).join("")+"</tr>";
+  const consRow = consLevel ? all.map(row).join("")
+    : `<tr><td>${esc(D.consortia.name[state.cons])}</td>`+years.map(yi=>`<td class="num">${totHtml(yi)}</td>`).join("")+"</tr>";
   document.getElementById("agencyTable").innerHTML =
-    `<thead><tr><th>Locale</th><th>Type</th>${years.map(yi=>`<th>${D.years[yi]}${isBaseYear(yi)?"":'<span class="pn">actual / target</span>'}</th>`).join("")}</tr></thead><tbody>`+
-    rows.map(li=>`<tr><td>${D.locales.name[li]}</td><td style="text-align:left">${TYPE_LABEL[D.locales.type[li]]||D.locales.type[li]}</td>`+
-      years.map(yi=>`<td class="num">${cellHtml(li,yi)}</td>`).join("")+"</tr>").join("")+
-    `<tr><td><b>Total</b></td><td></td>`+years.map(yi=>`<td class="num"><b>${totHtml(yi)}</b></td>`).join("")+"</tr></tbody>";
+    `<thead><tr><th>Locale</th>${years.map(yi=>`<th>${D.years[yi]}${isBaseYear(yi)?"":'<span class="pn">actual / target</span>'}</th>`).join("")}</tr></thead><tbody>`+
+    grp("Consortium")+consRow+
+    [["College","Colleges"],["Institution","Adult Schools"]].map(([t,lab])=>{
+      const rs=locs.filter(li=>D.locales.type[li]===t).sort(byName);
+      return rs.length ? grp(lab)+rs.map(row).join("") : ""; }).join("")+"</tbody>";
 }
 
 /* ---------- summary ---------- */
